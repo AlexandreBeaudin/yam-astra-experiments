@@ -18,10 +18,32 @@ import time
 from hardware_replay import export_replay
 
 
-def render_video(html, out, *, speed=4., fps=30, width=None, height=None, browser_path=None, layout='auto'):
+def replay_times(duration, speed, fps, flash_seconds=0, flashes=()):
+    interval = speed / fps
+    cursor = 0.
+    times = []
+    for start, end in flashes:
+        times.extend(cursor + index * interval for index in range(math.ceil((start - cursor) / interval)))
+        flash_frames = math.ceil(min(end - start, flash_seconds * speed) / interval)
+        hold_frames = max(0, math.ceil(flash_seconds * fps) - flash_frames)
+        times.extend([start] * hold_frames)
+        cursor = start
+    times.extend(cursor + index * interval for index in range(math.ceil((duration - cursor) / interval)))
+    if not times:
+        return [duration]
+    if flashes:
+        times.append(duration)
+    else:
+        times[-1] = duration
+    return times
+
+
+def render_video(html, out, *, speed=4., fps=30, width=None, height=None, browser_path=None, layout='auto', attention_flash_seconds=None):
     from playwright.sync_api import sync_playwright
     if not math.isfinite(speed) or speed <= 0 or fps <= 0:
         raise ValueError('speed and fps must be positive')
+    if attention_flash_seconds is not None and (not math.isfinite(attention_flash_seconds) or attention_flash_seconds < 0):
+        raise ValueError('attention flash seconds must be finite and nonnegative')
     if layout not in ('auto', 'two', 'three'):
         raise ValueError('layout must be auto, two or three')
     if any(value is not None and (value <= 0 or value % 2) for value in (width, height)):
@@ -40,7 +62,10 @@ def render_video(html, out, *, speed=4., fps=30, width=None, height=None, browse
             capture = page.context.new_cdp_session(page)
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
-            page.goto(Path(html).resolve().as_uri() + '?export=1', wait_until='load')
+            query = '?export=1'
+            if attention_flash_seconds is not None:
+                query += f'&attentionFlash={attention_flash_seconds}'
+            page.goto(Path(html).resolve().as_uri() + query, wait_until='load')
             if layout != 'auto':
                 page.evaluate('value => window.replay.setLayout(value)', layout)
             camera_layout = page.evaluate('window.replay.state().layout')
@@ -58,7 +83,9 @@ def render_video(html, out, *, speed=4., fps=30, width=None, height=None, browse
                 height = max(height, page.evaluate('window.replay.requiredHeight()'))
                 page.set_viewport_size({'width': width, 'height': height})
             duration = page.evaluate('window.replay.duration')
-            count = max(1, math.ceil(duration / speed * fps))
+            flash = page.evaluate('window.replay.attentionFlash?.() ?? {seconds: 0, windows: []}')
+            times = replay_times(duration, speed, fps, flash['seconds'], flash['windows'])
+            count = len(times)
             if page.evaluate('document.documentElement.scrollHeight') > height:
                 raise ValueError('layout exceeds viewport; increase --height')
             command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe',
@@ -69,10 +96,7 @@ def render_video(html, out, *, speed=4., fps=30, width=None, height=None, browse
             with tempfile.TemporaryFile() as stderr:
                 process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=stderr)
                 try:
-                    for i in range(count):
-                        # Last frame includes the final state; all earlier frames use
-                        # the exact presentation clock, independent of render speed.
-                        t = duration if i == count-1 else i * speed / fps
+                    for i, t in enumerate(times):
                         page.evaluate('([t,s]) => window.replay.setTime(t,s)', [t, speed])
                         if page.evaluate('document.documentElement.scrollHeight') > height:
                             raise ValueError('layout exceeds viewport at this decision; increase --height')
@@ -93,6 +117,7 @@ def render_video(html, out, *, speed=4., fps=30, width=None, height=None, browse
             video.replace(out)
             report = dict(output=str(out), duration_s=count/fps, episode_duration_s=duration,
                           speed=speed, fps=fps, frames=count, width=width, height=height,
+                          attention_flash_seconds=flash['seconds'],
                           camera_layout=camera_layout, camera_views=['main', 'left', 'right'] if camera_layout == 'three' else ['main', 'right'],
                           codec='h264', pixel_format='yuv420p', crf=18, browser=browser.version)
             out.with_suffix('.json').write_text(json.dumps(report, indent=2)+'\n')
@@ -118,6 +143,8 @@ def main():
     parser.add_argument('--height', type=int, help='Default: 1080 for two cameras, 1440 for three')
     parser.add_argument('--browser-path', help='Optional Chromium executable override')
     parser.add_argument('--html-only', action='store_true')
+    parser.add_argument('--attention-flash-seconds', type=float,
+        help='Show reported decision snapshots in the large camera panels for this many video seconds')
     args = parser.parse_args()
     if not args.run_dir.is_dir():
         parser.error('--run-dir must exist')
@@ -136,7 +163,8 @@ def main():
         suffix = '' if args.layout == 'auto' else f'_{args.layout}-camera'
         out = args.out or html.parent / f'replay_{args.speed:g}x{suffix}.mp4'
         print(json.dumps(render_video(html, out, speed=args.speed, fps=args.fps,
-              width=args.width, height=args.height, browser_path=args.browser_path, layout=args.layout), indent=2))
+              width=args.width, height=args.height, browser_path=args.browser_path, layout=args.layout,
+              attention_flash_seconds=args.attention_flash_seconds), indent=2))
 
 
 if __name__ == '__main__':

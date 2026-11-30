@@ -82,6 +82,8 @@ def combine_payloads(segments, destination):
             for entry in p.get(name,[]):
                 for key in ['time_s','start','end','readback_time_s']:
                     if entry.get(key) is not None: entry[key] += offset
+                for report in entry.get('attention_reports', []):
+                    report['time_s'] += offset
                 entry['segment']=number
                 presentation[name].append(entry)
         for name in ['frames','events']:

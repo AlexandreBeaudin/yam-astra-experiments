@@ -32,6 +32,10 @@ body[data-layout="three"] .meta{order:3;grid-column:1/-1;display:flex;flex-wrap:
 body[data-layout="three"] .message{align-self:start}
 .view-label{font-size:12px;color:var(--muted)}
 @media(max-width:700px){body[data-layout="three"] .camera-pair{grid-template-columns:1fr}body[data-layout="three"] .subheader{height:auto;flex-wrap:wrap;gap:6px}body[data-layout="three"] .task{flex-basis:100%}.controls{flex-wrap:wrap}.view-label{margin-left:auto}}
+.thumb canvas,.viewport canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.thumb span{z-index:1}
+.viewport[data-decision-flash] .camera-label,.viewport[data-decision-flash] .sample-age{visibility:hidden}
+.viewport[data-decision-flash]::after{content:attr(data-decision-flash);position:absolute;left:14px;bottom:14px;background:#1c2120;color:white;border-radius:6px;padding:7px 10px;font-size:13px}
 </style></head><body><main>
 <h1>How the agent controls the robot</h1><p class="subtitle">Recorded tool calls and camera observations, synchronized with the robot</p>
 <div class="body"><section class="left"><div class="subheader"><span class="task" id="task"></span><span class="run" id="run"></span></div>
@@ -56,8 +60,76 @@ const stamp=t=>`${Math.floor(Math.max(0,t)/60)}:${String(Math.floor(Math.max(0,t
 const latest=(xs,t,key='time_s')=>{let lo=0,hi=xs.length;while(lo<hi){const m=(lo+hi)>>1;if(xs[m][key]<=t)lo=m+1;else hi=m;}return xs[lo-1];};
 const active=(xs,t)=>{const x=latest(xs,t,'start');return x&&t<x.end?x:null;};
 function image(id,src){const el=$(id);if(src){if(el.getAttribute('src')!==src)el.src=src;}else el.removeAttribute('src');}
+const snapshotViews = {main: 'observed-main', left: 'observed-left', right: 'wrist'};
+const continuousViews = {main: 'main', left: 'left-live', right: 'right-live'};
+const flashDuration = Number(new URLSearchParams(location.search).get('attentionFlash') ?? p.attention_flash_seconds ?? 0);
+const attentionPanels = Object.entries(snapshotViews).map(([view, id]) => ({view, id, continuous: false}));
+if (flashDuration > 0) {
+  for (const [view, id] of Object.entries(continuousViews)) attentionPanels.push({view, id, continuous: true});
+}
+let attentionDecision, attentionReport;
+function paintAttention() {
+  for (const {view, id, continuous} of attentionPanels) {
+    const snapshot = $(id);
+    const thumb = snapshot.parentElement;
+    const canvas = thumb.querySelector('canvas');
+    const width = thumb.clientWidth;
+    const height = thumb.clientHeight;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, width, height);
+    if (continuous && !thumb.hasAttribute('data-decision-flash')) continue;
+    const regions = attentionReport?.views?.[view]?.regions;
+    if (!regions?.length || attentionDecision?.masked_views?.includes(view) ||
+        !snapshot.complete || !snapshot.naturalWidth || !width || !height) continue;
+    const scale = Math.min(width / snapshot.naturalWidth, height / snapshot.naturalHeight);
+    const frameWidth = snapshot.naturalWidth * scale;
+    const frameHeight = snapshot.naturalHeight * scale;
+    const pixelX = u => (width - frameWidth) / 2 + u * frameWidth;
+    const pixelY = v => (height - frameHeight) / 2 + v * frameHeight;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pixelX(0), pixelY(0), frameWidth, frameHeight);
+    ctx.clip();
+    for (const {center_uv, box_uv, weight} of regions) {
+      const [u, v] = center_uv;
+      const [left, top, right, bottom] = box_uv;
+      const boxWidth = pixelX(right) - pixelX(left);
+      const boxHeight = pixelY(bottom) - pixelY(top);
+      ctx.save();
+      ctx.translate(pixelX(u), pixelY(v));
+      ctx.scale(Math.max(1, boxWidth / 2), Math.max(1, boxHeight / 2));
+      const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+      gradient.addColorStop(0, `rgba(255,160,0,${0.65 * weight})`);
+      gradient.addColorStop(1, 'rgba(255,160,0,0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
+      ctx.strokeStyle = '#ffe451';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(pixelX(left), pixelY(top), boxWidth, boxHeight);
+      ctx.strokeStyle = '#61f5ff';
+      ctx.beginPath();
+      ctx.moveTo(pixelX(u) - 5, pixelY(v));
+      ctx.lineTo(pixelX(u) + 5, pixelY(v));
+      ctx.moveTo(pixelX(u), pixelY(v) - 5);
+      ctx.lineTo(pixelX(u), pixelY(v) + 5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+for (const {id} of attentionPanels) {
+  const snapshot = $(id);
+  const canvas = document.createElement('canvas');
+  canvas.setAttribute('aria-hidden', 'true');
+  snapshot.after(canvas);
+  snapshot.addEventListener('load', paintAttention);
+}
+window.addEventListener('resize', paintAttention);
 function setLayout(value){if(!['two','three'].includes(value))throw Error('Camera layout must be two or three');layout=value;document.body.dataset.layout=layout;$('layout').value=layout;draw(time);}
-async function decodedImages(){await document.fonts.ready;await Promise.all([...document.images].filter(i=>i.hasAttribute('src')&&i.getClientRects().length).map(i=>i.decode().catch(()=>{})));}
+async function decodedImages(){await document.fonts.ready;await Promise.all([...document.images].filter(i=>i.hasAttribute('src')&&i.getClientRects().length).map(i=>i.decode().catch(()=>{})));paintAttention();}
 function clean(v){return typeof v==='number'?(Number.isInteger(v)?String(v):v.toFixed(4).replace(/0+$/,'').replace(/\.$/,'')):typeof v==='string'?v:JSON.stringify(v);}
 function params(args){return Object.entries(args).filter(([k])=>!['note','reason','hindsight'].includes(k)).flatMap(([k,v])=>v&&typeof v==='object'&&!Array.isArray(v)?Object.entries(v).map(([a,b])=>`${a} = ${clean(b)}`):[`${k} = ${clean(v)}`]).join('\n');}
 function renderTool(tool,at){$('tool').textContent=tool?.name||'Awaiting decision';$('params').textContent=tool?params(tool.args):'';$('note').textContent=tool?.note||'Waiting for the next recorded response.';
@@ -65,12 +137,38 @@ if(tool){let text=at<tool.end?'Executing · awaiting readback':tool.returned;if(
 }
 function requiredHeight(){let height=document.documentElement.scrollHeight;for(const tool of p.tools){renderTool(tool,Infinity);height=Math.max(height,document.documentElement.scrollHeight);}renderTool(latest(p.tools,time,'start'),time);return Math.ceil(height/2)*2;}
 function draw(t){time=Math.max(0,Math.min(duration,t));$('seek').value=time;$('run').textContent=`Run ${stamp(time)}  |  ${speed}x playback`;$('hud').textContent=`${speed}x  ${stamp(time)}`;$('clock').textContent=`${stamp(time)} / ${stamp(duration)}`;const segment=latest(p.segments||[],time,'start');$('segment').textContent=segment?`Segment ${segment.number}/${p.segments.length}`:'';if(segment)$('hud').textContent+=` · S${segment.number}/${p.segments.length}`;
-for(const [series,id,empty,age] of [[p.main,'main','main-empty','main-age'],[p.right||[],'right-live','right-empty','right-age'],...(layout==='three'?[[p.left||[],'left-live','left-empty','left-age']]:[])]){const frame=latest(series,time);image(id,frame?.image);$(empty).style.display=frame?.image?'none':'grid';$(empty).textContent=frame?'Camera sample missing':'No recorded sample yet';$(age).textContent=frame?`Sample age ${Math.max(0,time-frame.time_s).toFixed(1)}s`:'';}
+const decision = latest(p.decisions, time);
+attentionDecision = decision;
+attentionReport = latest(decision?.attention_reports || [], time);
+const flash = attentionReport && time - attentionReport.time_s < flashDuration * speed;
+for (const [view, series, id, empty, age] of [['main', p.main, 'main', 'main-empty', 'main-age'],
+    ['right', p.right || [], 'right-live', 'right-empty', 'right-age'],
+    ...(layout === 'three' ? [['left', p.left || [], 'left-live', 'left-empty', 'left-age']] : [])]) {
+  const frame = latest(series, time);
+  const snapshot = flash && decision.images?.[view] && !decision.masked_views?.includes(view) ? decision.images[view] : null;
+  const panel = $(id).parentElement;
+  if (snapshot) {
+    const primary = view === attentionReport.primary_view ? ' · primary view' : '';
+    panel.dataset.decisionFlash = `${view} · decision step ${decision.step}${primary}`;
+  } else {
+    delete panel.dataset.decisionFlash;
+  }
+  const source = snapshot || frame?.image;
+  image(id, source);
+  $(empty).style.display = source ? 'none' : 'grid';
+  $(empty).textContent = frame ? 'Camera sample missing' : 'No recorded sample yet';
+  $(age).textContent = frame ? `Sample age ${Math.max(0, time - frame.time_s).toFixed(1)}s` : '';
+}
 
 if(layout==='two'){image('left-live',null);image('observed-left',null);}
 $('left-label').textContent=p.left_masked_for_policy?'Left wrist · archival, not delivered to agent':'Left observer · continuous playback';
-const decision=latest(p.decisions,time);if(layout==='three'){image('observed-left',decision?.images?.left);$('left-snapshot-label').textContent=decision?.masked_views?.includes('left')?'Left wrist · masked':decision?.images?.left?'Left wrist':'Left · no recorded observation';}image('wrist',decision?.images?.right);image('observed-main',decision?.images?.main);$('opened').textContent=decision?`Opened at ${stamp(decision.time_s)}`:'No observation yet';
+if(layout==='three'){image('observed-left',decision?.images?.left);$('left-snapshot-label').textContent=decision?.masked_views?.includes('left')?'Left wrist · masked':decision?.images?.left?'Left wrist':'Left · no recorded observation';}image('wrist',decision?.images?.right);image('observed-main',decision?.images?.main);$('opened').textContent=decision?`Opened at ${stamp(decision.time_s)}`:'No observation yet';
 const tool=latest(p.tools,time,'start');renderTool(tool,time);
+if (attentionReport) {
+  const mode = attentionReport.fusion_mode.replaceAll('_', ' ');
+  $('opened').textContent += ` · Reported primary: ${attentionReport.primary_view} · ${mode}`;
+}
+paintAttention();
 let phase='Verify';if(active(p.models,time))phase='Program';else if(active(p.tools,time)||active(p.motion,time))phase='Act';else if(!tool||decision&&time-decision.time_s<.25)phase='Observe';for(const el of $('phases').querySelectorAll('span'))el.classList.toggle('active',el.textContent===phase);
 $('playhead').style.left=`calc(68px + (100% - 68px) * ${duration?time/duration:0})`;$('timeline').setAttribute('aria-valuenow',time.toFixed(2));}
 for(const [id,xs,color] of [['models',p.models,'--blue'],['tools',p.tools,'--orange'],['motion',p.motion,'--teal'],['images',p.decisions.map(d=>({start:d.time_s,end:d.time_s})),'--purple']]){for(const x of xs){const bar=document.createElement('div');bar.className='interval';bar.style.cssText=`left:${duration?100*x.start/duration:0}%;width:${duration?100*(x.end-x.start)/duration:0}%;background:var(${color})`;bar.title=`${stamp(x.start)} – ${stamp(x.end)}${x.timing?' · '+x.timing:''}`;$(id).append(bar);}}
@@ -78,6 +176,19 @@ $('task').textContent=p.title;$('harness').textContent=p.harness_label;$('model'
 for(const id of ['events','calls','result'])$(id).parentElement.addEventListener('toggle',()=>{if($(id).parentElement.open&&!$(id).textContent)$(id).textContent=JSON.stringify(data[id],null,2);});
 $('layout').onchange=()=>setLayout($('layout').value);$('seek').oninput=()=>draw(Number($('seek').value));$('speed').onchange=()=>{speed=Number($('speed').value);draw(time);};$('play').onclick=()=>{playing=!playing;if(playing&&time>=duration)draw(0);last=performance.now();$('play').textContent=playing?'Pause':'Play';};
 $('timeline').onclick=e=>{const r=$('models').getBoundingClientRect();draw((e.clientX-r.left)/r.width*duration);};$('timeline').onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();draw(e.key==='Home'?0:e.key==='End'?duration:time+(e.key==='ArrowRight'?1:-1));}};
-window.replay={duration,requiredHeight,setLayout:async value=>{setLayout(value);await decodedImages();},setTime:async(t,s=4)=>{playing=false;speed=s;draw(t);await decodedImages();},state:()=>({time,speed,layout,views:layout==='three'?['main','left','right']:['main','right'],phase:[...$('phases').querySelectorAll('.active')].map(e=>e.textContent),tool:$('tool').textContent})};
+function attentionFlash() {
+  const windows = [];
+  if (flashDuration > 0) {
+    for (const [index, decision] of p.decisions.entries()) {
+      const reports = decision.attention_reports || [];
+      for (const [reportIndex, report] of reports.entries()) {
+        const end = reports[reportIndex + 1]?.time_s ?? p.decisions[index + 1]?.time_s ?? duration;
+        if (end > report.time_s) windows.push([report.time_s, end]);
+      }
+    }
+  }
+  return {seconds: flashDuration, windows};
+}
+window.replay={duration,requiredHeight,attentionFlash,setLayout:async value=>{setLayout(value);await decodedImages();},setTime:async(t,s=4)=>{playing=false;speed=s;draw(t);await decodedImages();},state:()=>({time,speed,layout,views:layout==='three'?['main','left','right']:['main','right'],phase:[...$('phases').querySelectorAll('.active')].map(e=>e.textContent),tool:$('tool').textContent})};
 function tick(now){if(playing&&!exportMode){draw(time+(now-last)/1000*speed);if(time>=duration){playing=false;$('play').textContent='Play';}}last=now;requestAnimationFrame(tick);}setLayout(layout);requestAnimationFrame(tick);
 </script></body></html>

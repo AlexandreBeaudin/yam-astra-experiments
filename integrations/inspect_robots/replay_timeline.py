@@ -8,6 +8,23 @@ import json
 import re
 
 
+def attach_attention(decisions, events):
+    snapshots = sorted(decisions, key=lambda decision: decision['time_s'])
+    latest_snapshot = {}
+    snapshot_index = 0
+    for event in sorted(events, key=lambda event: event['time_s']):
+        if event['kind'] != 'attention_distribution':
+            continue
+        while snapshot_index < len(snapshots) and snapshots[snapshot_index]['time_s'] <= event['time_s']:
+            snapshot = snapshots[snapshot_index]
+            latest_snapshot[snapshot.get('segment'), snapshot.get('step')] = snapshot
+            snapshot_index += 1
+        snapshot = latest_snapshot.get((event.get('segment'), event.get('step')))
+        attention = event.get('attention')
+        if snapshot is not None and isinstance(attention, dict):
+            snapshot.setdefault('attention_reports', []).append(dict(time_s=event['time_s'], **attention))
+
+
 def build_timeline(data, *, title=None, harness_label='Inspect Robots', metadata=None, returns=None):
     metadata, returns = dict(metadata or {}), returns or {}
     for call in data.get('calls', []):
@@ -42,6 +59,7 @@ def build_timeline(data, *, title=None, harness_label='Inspect Robots', metadata
             decisions.append(dict(time_s=e['time_s'], step=e.get('step'), images={
                 camera: by_hash.get(info.get('sha256')) for camera, info in e.get('cameras', {}).items()},
                 masked_views=[camera for camera, info in e.get('cameras', {}).items() if info.get('masked')]))
+    attach_attention(decisions, [event for event in events if event['kind'] == 'attention_distribution'])
     models = []
     for e in events:
         if e.get('kind') == 'model_round_trip':

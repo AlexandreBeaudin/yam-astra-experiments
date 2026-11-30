@@ -4,11 +4,22 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from replay_timeline import build_timeline
+from replay_timeline import attach_attention, build_timeline
 from hardware_replay import export_replay
 
 
 class TimelineTests(unittest.TestCase):
+    def test_attention_stays_with_its_snapshot_and_resume_segment(self):
+        decisions = [dict(time_s=1, step=8, segment=1), dict(time_s=3, step=8, segment=1),
+                     dict(time_s=4, step=9, segment=2)]
+        events = [dict(kind='attention_distribution', time_s=time, step=8,
+                       segment=segment, attention={'primary_view': view})
+                  for time, segment, view in [(2, 1, 'left'), (3.5, 1, 'right'), (5, 2, 'main')]]
+        attach_attention(decisions, events)
+        self.assertEqual(decisions[0]['attention_reports'], [dict(time_s=2, primary_view='left')])
+        self.assertEqual(decisions[1]['attention_reports'], [dict(time_s=3.5, primary_view='right')])
+        self.assertNotIn('attention_reports', decisions[2])
+
     def fixture(self):
         return dict(frames=[
             dict(camera='main', source='preview_recording', time_s=0, image='live.jpg', sha256='a'),

@@ -60,6 +60,13 @@ def fixture(root, *, observer=True):
 
 
 class ReplayLayoutCliTests(unittest.TestCase):
+    def test_fast_replay_holds_each_attention_snapshot(self):
+        times = video.replay_times(10, 8, 8, 1.5, [(2, 2.5), (5, 6)])
+        self.assertEqual(sum(2 <= time < 2.5 for time in times), 12)
+        self.assertEqual(sum(5 <= time < 6 for time in times), 12)
+        self.assertEqual(times, sorted(times))
+        self.assertEqual(times[-1], 10)
+
     def test_explicit_layout_video_names_coexist_and_reach_renderer(self):
         with tempfile.TemporaryDirectory() as tmp:
             fixture(tmp)

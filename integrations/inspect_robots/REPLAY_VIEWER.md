@@ -40,6 +40,22 @@ recorded tool card without cropping. The actual dimensions and selected camera
 views are recorded in the adjacent JSON. Explicit dimensions must fit the
 content; failures leave an existing MP4 intact.
 
+## Attention overlays
+
+Replay draws Astra's reported regions on the matching decision snapshots. The
+continuous camera views retain their usual playback. To briefly show the exact
+decision images and their overlays in the large camera panels, use:
+
+```bash
+YAM/gello_software/.venv/bin/python integrations/inspect_robots/export_replay_mp4.py \
+  --run-dir "$RUN_DIR" --combine-resumes --layout three --speed 8 --fps 12 \
+  --attention-flash-seconds 1.5 --out replay_8x_attention_flash.mp4
+```
+
+The MP4 exporter adds holds when needed to give each reported overlay its full
+display time. For the interactive viewer, open `replay.html?attentionFlash=1.5`
+to enable the large panels without adding holds to the playback clock.
+
 The current runner already records left video. It reads the HTML template and
 imports timeline preparation during post-run export, so an in-progress observer
 run can use the new viewer when it finishes. Active mode is recognized from its
